@@ -172,6 +172,16 @@ type TestingOutput interface {
 //
 // Unlike [Init] it is not guarded by a once: call it from any test, even when
 // some library has already called Init. It accepts the same options as Init.
+//
+// For example:
+//
+//	func TestHandle(t *testing.T) {
+//		logger := advslog.InitTest(t) // colored output through t.Output, shown for failures and with -v
+//		logger.Info("fixture ready", "user", "alice")
+//
+//		// the code under test logs through the context it is given
+//		handle(advslog.NewContext(t.Context(), logger.With("request_id", "test-1")))
+//	}
 func InitTest(tb TestingOutput, opts ...Option) *slog.Logger {
 	l := slog.New(buildHandler(tb.Output(), true, applyOptions(opts)))
 	slog.SetDefault(l)
