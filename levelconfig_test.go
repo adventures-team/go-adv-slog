@@ -3,6 +3,7 @@ package advslog
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"sort"
@@ -39,19 +40,20 @@ func TestPackageFromFunc(t *testing.T) {
 	}
 }
 
-// fakeLevelConfig implements LevelConfig over a plain map, deriving children
-// lists from the stored key paths the way the OnlineConf updater does.
-type fakeLevelConfig struct {
+// fakeConfig implements Config over a plain map, deriving children lists
+// from the stored key paths the way the OnlineConf updater does. JSON values
+// are stored as their text.
+type fakeConfig struct {
 	mu     sync.Mutex
 	values map[string]string
 	ch     chan<- struct{}
 }
 
-func newFakeLevelConfig(values map[string]string) *fakeLevelConfig {
-	return &fakeLevelConfig{values: values}
+func newFakeConfig(values map[string]string) *fakeConfig {
+	return &fakeConfig{values: values}
 }
 
-func (f *fakeLevelConfig) GetStringIfExists(path string) (string, bool) {
+func (f *fakeConfig) GetStringIfExists(path string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -60,7 +62,23 @@ func (f *fakeLevelConfig) GetStringIfExists(path string) (string, bool) {
 	return v, ok
 }
 
-func (f *fakeLevelConfig) GetStrings(path string, dfl []string) []string {
+func (f *fakeConfig) GetStruct(path string, valuePtr any) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	v, ok := f.values[path]
+	if !ok {
+		return false, nil
+	}
+
+	if err := json.Unmarshal([]byte(v), valuePtr); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+func (f *fakeConfig) GetStrings(path string, dfl []string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -90,7 +108,7 @@ func (f *fakeLevelConfig) GetStrings(path string, dfl []string) []string {
 	return out
 }
 
-func (f *fakeLevelConfig) SubscribeChanSubtree(_ string, ch chan<- struct{}) error {
+func (f *fakeConfig) SubscribeChanSubtree(_ string, ch chan<- struct{}) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -99,14 +117,14 @@ func (f *fakeLevelConfig) SubscribeChanSubtree(_ string, ch chan<- struct{}) err
 	return nil
 }
 
-func (f *fakeLevelConfig) set(path, value string) {
+func (f *fakeConfig) set(path, value string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.values[path] = value
 }
 
-func (f *fakeLevelConfig) fire() {
+func (f *fakeConfig) fire() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -120,13 +138,14 @@ func (f *fakeLevelConfig) fire() {
 
 // newTestLevelState builds a levelState without the watcher goroutine so that
 // tests drive rebuild() synchronously.
-func newTestLevelState(t *testing.T, values map[string]string) (*levelState, *fakeLevelConfig) {
+func newTestLevelState(t *testing.T, values map[string]string) (*levelState, *fakeConfig) {
 	t.Helper()
 	saveLevel(t)
 
-	f := newFakeLevelConfig(values)
-	s := &levelState{cfg: f}
+	f := newFakeConfig(values)
+	s := &levelState{cfg: f, stdLogBase: options{}.stdLogSettings()}
 	s.snapshot.Store(emptyLevelSnapshot)
+	s.stdLog.Store(s.stdLogBase)
 	s.rebuild()
 
 	return s, f
@@ -298,8 +317,8 @@ func TestLevelConfigInvalidValue(t *testing.T) {
 func TestLevelConfigWatcher(t *testing.T) {
 	saveLevel(t)
 
-	f := newFakeLevelConfig(map[string]string{"/level": "info"})
-	st := newLevelState(f)
+	f := newFakeConfig(map[string]string{"/level": "info"})
+	st := newLevelState(f, options{}.stdLogSettings())
 
 	f.set("/"+testPkg+"/level", "trace")
 	f.fire()
@@ -481,17 +500,18 @@ func TestLevelConfigConcurrentSwaps(t *testing.T) {
 	wg.Wait()
 }
 
-func TestWithLevelConfigPlumbing(t *testing.T) {
+func TestWithConfigPlumbing(t *testing.T) {
 	saveLevel(t)
 
 	var buf bytes.Buffer
 
-	f := newFakeLevelConfig(map[string]string{
+	f := newFakeConfig(map[string]string{
 		"/level":                 "info",
 		"/" + testPkg + "/level": "trace",
 	})
 
-	logger := slog.New(buildHandler(&buf, false, options{levelConfig: f}))
+	h, _ := buildHandler(&buf, false, options{config: f})
+	logger := slog.New(h)
 
 	// trace passes only if the sink is permissive and the override applies:
 	// proves both the levelAll sink and the levelHandler wiring
@@ -502,7 +522,7 @@ func TestWithLevelConfigPlumbing(t *testing.T) {
 	}
 
 	// routing wraps outermost when both options are given
-	h := buildHandler(&buf, false, options{levelConfig: f, ctxRouting: true})
+	h, _ = buildHandler(&buf, false, options{config: f, ctxRouting: true})
 	rh, ok := h.(routingHandler)
 
 	if !ok {
@@ -514,16 +534,16 @@ func TestWithLevelConfigPlumbing(t *testing.T) {
 	}
 }
 
-func TestInitTestWithLevelConfig(t *testing.T) {
+func TestInitTestWithConfig(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	saveLevel(t)
 
 	prev := slog.Default()
 	defer slog.SetDefault(prev)
 
-	f := newFakeLevelConfig(map[string]string{"/level": "warn"})
+	f := newFakeConfig(map[string]string{"/level": "warn"})
 	rec := &tbRecorder{}
-	logger := InitTest(rec, WithLevelConfig(f))
+	logger := InitTest(rec, WithConfig(f))
 
 	logger.Info("suppressed info")
 	logger.Warn("visible warn")

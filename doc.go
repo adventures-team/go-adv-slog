@@ -13,8 +13,10 @@
 // [Init] sets up the process-wide default logger once: it logs to the file
 // named by the GO_LOG environment variable (stderr by default), chooses
 // colored human-readable output on a terminal and JSON otherwise, redirects
-// the standard log package, and respects the dynamic [Level]. [InitTest] does
-// the same for tests, writing through testing.TB.Output; every test running code
+// the standard log package (inferring the level from prefixes such as
+// "ERROR:" or "[WARN]", see [DisableLevelInference]), and respects the
+// dynamic [Level]. [InitTest] does the same for tests, writing through
+// testing.TB.Output; every test running code
 // that logs must call it, because go test does not support log output written
 // to stdout or stderr directly.
 //
@@ -40,7 +42,7 @@
 // zerolog.SetGlobalLevel). [ParseLevel] parses both slog and zerolog level
 // names, including the custom [LevelTrace], [LevelFatal] and [LevelPanic].
 // [Fatal] and [FatalContext] log at [LevelFatal] and exit. With
-// [WithLevelConfig], the default and per-package levels are driven by
+// [WithConfig], the default and per-package levels are driven by
 // OnlineConf and change on the fly.
 //
 // # Panic logging

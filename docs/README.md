@@ -37,7 +37,11 @@ go get github.com/adventures-team/go-adv-slog
   (`advslog.Level.Set(...)` replaces `zerolog.SetGlobalLevel`), plus
   **`ParseLevel`** understanding both slog and zerolog names, and the custom
   `LevelTrace`, `LevelFatal`, `LevelPanic` rendered as `TRACE`/`FATAL`/`PANIC`.
-- **`WithLevelConfig`** — per-package log levels driven by
+- **Level inference** — messages logged through the standard `log` package
+  get the level their prefix says (`ERROR: ...`, `[WARN] ...`, see
+  `DefaultLevelPrefixes`) and lose the prefix; on by default,
+  `DisableLevelInference()` turns it off.
+- **`WithConfig`** — per-package log levels driven by
   [OnlineConf](https://github.com/onlineconf/onlineconf) (`/level` default,
   `/<import-path>/level` overrides), applied on the fly through onlineconf-go
   subscriptions: boost one package to `trace` or silence another to `error`
@@ -106,4 +110,7 @@ req.LogResponse(status, body, err) // response masked, duration and status attac
 | `advslog.Init(advslog.WithAddSource())` | record source positions of log calls |
 | `advslog.Init(advslog.WithLevel(l))` | initial `Level` value |
 | `advslog.Init(advslog.WithContextRouting())` | route `slog.*Context` calls made through the default logger to the context logger |
-| `advslog.Init(advslog.WithLevelConfig(oc))` | per-package levels from an onlineconf-go `Module`/`Subtree`, live updates |
+| `advslog.Init(advslog.WithConfig(oc))` | per-package levels and standard-log settings (`/stdlog/*` keys) from an onlineconf-go `Module`/`Subtree`, live updates |
+| `advslog.Init(advslog.DisableLevelInference())` | log standard-log messages as they are, without inferring levels from prefixes |
+| `advslog.Init(advslog.WithLevelPrefixes(m))` | replace the level prefixes (`DefaultLevelPrefixes()`), e.g. to add `E!` |
+| `advslog.Init(advslog.WithStdLogLevel(l))` | level of standard-log messages without a prefix; default INFO |

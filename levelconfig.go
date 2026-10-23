@@ -10,12 +10,13 @@ import (
 	"sync/atomic"
 )
 
-// LevelConfig is the configuration source for per-package log levels: the
-// subset of onlineconf-go/v2 shared by *onlineconf.Module and
-// *onlineconf.Subtree. Both satisfy it as-is.
-type LevelConfig interface {
+// Config is the configuration source read by [WithConfig]: the subset of
+// onlineconf-go/v2 shared by *onlineconf.Module and *onlineconf.Subtree. Both
+// satisfy it as-is.
+type Config interface {
 	GetStringIfExists(path string) (string, bool)
 	GetStrings(path string, dfl []string) []string
+	GetStruct(path string, valuePtr any) (bool, error)
 	SubscribeChanSubtree(path string, ch chan<- struct{}) error
 }
 
@@ -36,19 +37,22 @@ type levelSnapshot struct {
 
 var emptyLevelSnapshot = &levelSnapshot{minOverride: levelNever}
 
-// levelState connects a LevelConfig to the handlers: it owns the snapshot and
-// the subscription watcher.
+// levelState connects a Config to the handlers and to the standard-log
+// bridge: it owns the snapshots and the subscription watcher.
 type levelState struct {
-	cfg      LevelConfig
-	snapshot atomic.Pointer[levelSnapshot]
+	cfg        Config
+	snapshot   atomic.Pointer[levelSnapshot]
+	stdLogBase *stdLogSettings                // from the options; what the keys adjust
+	stdLog     atomic.Pointer[stdLogSettings] // in force, read by the bridge
 }
 
 // newLevelState reads the initial configuration, subscribes to changes and
 // starts the watcher goroutine (which lives for the process lifetime, like
 // the onlineconf-go updater itself).
-func newLevelState(cfg LevelConfig) *levelState {
-	s := &levelState{cfg: cfg}
+func newLevelState(cfg Config, stdLog *stdLogSettings) *levelState {
+	s := &levelState{cfg: cfg, stdLogBase: stdLog}
 	s.snapshot.Store(emptyLevelSnapshot)
+	s.stdLog.Store(stdLog)
 
 	// subscribe before the initial read so no update can fall in between
 	ch := make(chan struct{}, 1)
@@ -69,8 +73,9 @@ func newLevelState(cfg LevelConfig) *levelState {
 	return s
 }
 
-// rebuild re-reads the default level and walks the children lists into a new
-// snapshot. It runs once per change notification.
+// rebuild re-reads the default level, walks the children lists into a new
+// snapshot and refreshes the standard-log settings. It runs once per change
+// notification.
 func (s *levelState) rebuild() {
 	if str, ok := s.cfg.GetStringIfExists("/level"); ok {
 		if lvl, err := ParseLevel(str); err == nil {
@@ -92,6 +97,7 @@ func (s *levelState) rebuild() {
 	}
 
 	s.snapshot.Store(&levelSnapshot{levels: levels, minOverride: minOverride})
+	s.rebuildStdLog()
 }
 
 // walk descends the configuration tree using OnlineConf children lists: for

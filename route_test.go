@@ -135,12 +135,12 @@ func TestRoutingEnabledGating(t *testing.T) {
 func TestWithContextRoutingPlumbing(t *testing.T) {
 	var buf bytes.Buffer
 
-	h := buildHandler(&buf, false, options{ctxRouting: true})
+	h, _ := buildHandler(&buf, false, options{ctxRouting: true})
 	if _, ok := h.(routingHandler); !ok {
 		t.Errorf("buildHandler did not wrap with routingHandler: %T", h)
 	}
 
-	h = buildHandler(&buf, false, options{})
+	h, _ = buildHandler(&buf, false, options{})
 	if _, ok := h.(routingHandler); ok {
 		t.Error("buildHandler wrapped with routingHandler without the option")
 	}

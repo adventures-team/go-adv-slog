@@ -7,9 +7,9 @@ require (
 	github.com/lmittmann/tint v1.2.1
 	github.com/tidwall/pretty v1.2.2
 	github.com/tidwall/sjson v1.2.5
-	go4.org v0.0.0-20260112195520-a5071408f32f
+	go4.org v0.0.0-20261019143151-5b882263cdaf
 	golang.org/x/sys v0.49.0
-	golang.org/x/term v0.46.0
+	golang.org/x/term v0.47.0
 )
 
 require (

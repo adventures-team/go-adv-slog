@@ -203,7 +203,7 @@ func TestSubtreeLiveUpdate(t *testing.T) {
 	}
 
 	rec := &recorder{}
-	logger := advslog.InitTest(rec, advslog.WithLevelConfig(mod.Subtree("/log")))
+	logger := advslog.InitTest(rec, advslog.WithConfig(mod.Subtree("/log")))
 
 	if advslog.Level.Level() != slog.LevelInfo {
 		t.Fatalf("Level = %v, expected INFO from /log/level", advslog.Level.Level())
@@ -259,7 +259,7 @@ func TestModuleRootConfig(t *testing.T) {
 	}
 
 	rec := &recorder{}
-	logger := advslog.InitTest(rec, advslog.WithLevelConfig(mod))
+	logger := advslog.InitTest(rec, advslog.WithConfig(mod))
 
 	logger.Debug("boosted debug v1")
 

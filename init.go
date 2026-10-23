@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/lmittmann/tint"
 	"golang.org/x/term"
@@ -26,10 +27,14 @@ var TestTimeFormat = "15:04:05"
 type Option func(*options)
 
 type options struct {
-	addSource   bool
-	ctxRouting  bool
-	level       *slog.Level
-	levelConfig LevelConfig
+	addSource             bool
+	ctxRouting            bool
+	level                 *slog.Level
+	config                Config
+	disableLevelInference bool
+	levelPrefixes         map[string]slog.Level
+	levelPrefixesSet      bool
+	stdLogLevel           *slog.Level
 }
 
 // applyOptions gathers the options and applies the [Level] change, shared by
@@ -58,20 +63,29 @@ func WithLevel(l slog.Level) Option {
 	return func(o *options) { o.level = &l }
 }
 
-// WithLevelConfig enables per-package log levels driven by OnlineConf through
-// cfg — a *onlineconf.Module or, recommended, a *onlineconf.Subtree scoped to
-// the service's logging section (a Module subscribes at the root, which
-// OnlineConf notifies on every database update).
+// WithConfig enables per-package log levels and the standard-log settings
+// driven by OnlineConf through cfg — a *onlineconf.Module or, recommended, a
+// *onlineconf.Subtree scoped to the service's logging section (a Module
+// subscribes at the root, which OnlineConf notifies on every database
+// update).
 //
 // Configuration layout, relative to cfg:
 //
-//	/level                       default level (drives [Level]; absent = keep current)
-//	/<import-path>/level         override for one package, e.g.
-//	                             /github.com/adventures-team/go-adv-slog/reqlog/level
+//	/level                            default level (drives [Level]; absent = keep current)
+//	/<import-path>/level              override for one package, e.g.
+//	                                  /github.com/adventures-team/go-adv-slog/reqlog/level
+//	/stdlog/disable_level_inference   OnlineConf bool (empty or "0" is false): turns the
+//	                                  level inference off, like [DisableLevelInference]
+//	/stdlog/level_prefixes            JSON object {"ERROR:": "error", "[WARN]": "warn", ...}
+//	                                  replacing the level prefixes in force
+//	/stdlog/default_level             level of standard-log messages without a prefix,
+//	                                  like [WithStdLogLevel]
 //
-// Values are level names accepted by [ParseLevel]. Changes apply on the fly
+// Level values are names accepted by [ParseLevel]. Changes apply on the fly
 // via onlineconf-go subscriptions; the OnlineConf child_lists feature must be
-// enabled for the module (subscriptions themselves already require it).
+// enabled for the module (subscriptions themselves already require it). An
+// absent /stdlog key leaves the corresponding option in force; an invalid
+// value is reported and keeps the previous one.
 //
 // A record belongs to the package whose code called the slog API, resolved
 // from the record's PC — helpers logging on a caller's behalf own their
@@ -81,8 +95,8 @@ func WithLevel(l slog.Level) Option {
 // the per-package decision happens when the record is handled. For expensive
 // log arguments prefer [slog.LogValuer] values: records dropped by the
 // per-package gate never resolve them.
-func WithLevelConfig(cfg LevelConfig) Option {
-	return func(o *options) { o.levelConfig = cfg }
+func WithConfig(cfg Config) Option {
+	return func(o *options) { o.config = cfg }
 }
 
 // WithContextRouting makes [Init] (and [InitTest]) wrap the handler so that
@@ -114,6 +128,42 @@ func WithContextRouting() Option {
 	return func(o *options) { o.ctxRouting = true }
 }
 
+// DisableLevelInference turns the level inference of standard-log messages
+// off: every message logged through the standard log package is recorded as
+// is, at the level given by [WithStdLogLevel].
+//
+// With the inference on — the default — a message starting with one of the
+// level prefixes ([DefaultLevelPrefixes] unless [WithLevelPrefixes] says
+// otherwise), e.g. "ERROR: cannot open /proc/self/io" or "[WARN] retrying",
+// is recorded at that level with the prefix and the spaces after it removed.
+// Libraries that log through the standard log package have no other way to
+// say how serious a line is; without the inference, all of them are INFO.
+func DisableLevelInference() Option {
+	return func(o *options) { o.disableLevelInference = true }
+}
+
+// WithLevelPrefixes replaces the level prefixes the standard-log level
+// inference consults ([DefaultLevelPrefixes]) with prefixes. Matching is
+// ASCII case-insensitive and the delimiter is part of the prefix: a prefix
+// must end in a byte that is not a letter or digit, such as ":" or "]";
+// others are skipped with a warning.
+//
+// To extend the defaults, amend the copy [DefaultLevelPrefixes] returns.
+func WithLevelPrefixes(prefixes map[string]slog.Level) Option {
+	return func(o *options) {
+		o.levelPrefixes = prefixes
+		o.levelPrefixesSet = true
+	}
+}
+
+// WithStdLogLevel sets the level of standard-log messages that start with no
+// level prefix (or of all of them under [DisableLevelInference]), INFO by
+// default. It replaces [slog.SetLogLoggerLevel], which has no effect once
+// Init or InitTest has routed the standard log package into advslog.
+func WithStdLogLevel(l slog.Level) Option {
+	return func(o *options) { o.stdLogLevel = &l }
+}
+
 var (
 	initOnce      sync.Once
 	defaultLogger *slog.Logger
@@ -127,19 +177,19 @@ var (
 // is JSON in the native log/slog format. Either way the level is controlled
 // by the dynamic [Level] and the custom levels are rendered by name.
 //
-// The logger is installed with [slog.SetDefault], which also redirects the
-// standard log package into it, and it is what [Ctx] falls back to for
-// contexts without a logger.
+// The logger is installed with [slog.SetDefault] and it is what [Ctx] falls
+// back to for contexts without a logger. The standard log package is routed
+// into it as well: every log.Print* message becomes a record attributed to
+// its caller, at the level its prefix says ("ERROR: ...", "[WARN] ...", see
+// [DisableLevelInference] and [DefaultLevelPrefixes]) or at the level of
+// [WithStdLogLevel] otherwise.
 //
 // Init runs once: subsequent calls return the logger created by the first
 // one.
 func Init(opts ...Option) *slog.Logger {
 	initOnce.Do(func() {
-		o := applyOptions(opts)
 		f := logFile()
-
-		defaultLogger = slog.New(buildHandler(f, term.IsTerminal(int(f.Fd())), o))
-		slog.SetDefault(defaultLogger)
+		defaultLogger = setup(f, term.IsTerminal(int(f.Fd())), applyOptions(opts))
 	})
 
 	return defaultLogger
@@ -171,7 +221,8 @@ type TestingOutput interface {
 // the returned logger, e.g. through [NewContext].
 //
 // Unlike [Init] it is not guarded by a once: call it from any test, even when
-// some library has already called Init. It accepts the same options as Init.
+// some library has already called Init. It accepts the same options as Init
+// and routes the standard log package the same way.
 //
 // For example:
 //
@@ -183,20 +234,30 @@ type TestingOutput interface {
 //		handle(advslog.NewContext(t.Context(), logger.With("request_id", "test-1")))
 //	}
 func InitTest(tb TestingOutput, opts ...Option) *slog.Logger {
-	l := slog.New(buildHandler(tb.Output(), true, applyOptions(opts)))
-	slog.SetDefault(l)
+	return setup(tb.Output(), true, applyOptions(opts))
+}
+
+// setup builds the handler chain for w, installs it as the default logger
+// and routes the standard log package into it, shared by Init and InitTest.
+func setup(w io.Writer, isTerminal bool, o options) *slog.Logger {
+	h, stdLog := buildHandler(w, isTerminal, o)
+	l := slog.New(h)
+
+	slog.SetDefault(l) // also points the log package at slog's own bridge
+	installStdLog(h, stdLog)
 
 	return l
 }
 
-// buildHandler assembles the handler chain shared by Init and InitTest:
-// console or JSON output, optionally wrapped for per-package levels and
-// context routing (routing outermost).
-func buildHandler(w io.Writer, isTerminal bool, o options) slog.Handler {
-	// with level config active, levelHandler owns all gating and the sink
-	// must not re-filter (an override may be more verbose than the default)
+// buildHandler assembles the handler chain: console or JSON output,
+// optionally wrapped for per-package levels and context routing (routing
+// outermost). It also returns the standard-log settings for the bridge,
+// adjusted at runtime by the configuration when there is one.
+func buildHandler(w io.Writer, isTerminal bool, o options) (slog.Handler, *atomic.Pointer[stdLogSettings]) {
+	// with config active, levelHandler owns all gating and the sink must not
+	// re-filter (an override may be more verbose than the default)
 	sinkLevel := slog.Leveler(Level)
-	if o.levelConfig != nil {
+	if o.config != nil {
 		sinkLevel = levelAll
 	}
 
@@ -207,15 +268,20 @@ func buildHandler(w io.Writer, isTerminal bool, o options) slog.Handler {
 		h = jsonHandler(w, o.addSource, sinkLevel)
 	}
 
-	if o.levelConfig != nil {
-		h = levelHandler{next: h, state: newLevelState(o.levelConfig)}
+	stdLog := new(atomic.Pointer[stdLogSettings])
+	stdLog.Store(o.stdLogSettings())
+
+	if o.config != nil {
+		state := newLevelState(o.config, stdLog.Load())
+		h = levelHandler{next: h, state: state}
+		stdLog = &state.stdLog
 	}
 
 	if o.ctxRouting {
 		h = routingHandler{next: h}
 	}
 
-	return h
+	return h, stdLog
 }
 
 func jsonHandler(w io.Writer, addSource bool, level slog.Leveler) slog.Handler {
