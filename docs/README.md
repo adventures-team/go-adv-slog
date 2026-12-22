@@ -107,7 +107,7 @@ req.LogResponse(status, body, err) // response masked, duration and status attac
 | `NO_COLOR` (env) | disables colored terminal output ([no-color.org](https://no-color.org)) |
 | `advslog.Level` | dynamic level, `slog.LevelVar`; defaults to `LevelTrace` (everything is logged, as in zerolog) |
 | `advslog.TestTimeFormat` | time format for terminal output; default `15:04:05` |
-| `advslog.Init(advslog.WithAddSource())` | record source positions of log calls |
+| `advslog.Init(advslog.WithAddSource())` | record source positions of log calls; in JSON trimmed to the file base name and `pkg.Func`, and replaced by the record's own `source` attr if it has one |
 | `advslog.Init(advslog.WithLevel(l))` | initial `Level` value |
 | `advslog.Init(advslog.WithContextRouting())` | route `slog.*Context` calls made through the default logger to the context logger |
 | `advslog.Init(advslog.WithConfig(oc))` | per-package levels and standard-log settings (`/stdlog/*` keys) from an onlineconf-go `Module`/`Subtree`, live updates |
