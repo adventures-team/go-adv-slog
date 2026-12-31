@@ -54,7 +54,9 @@ go get github.com/adventures-team/go-adv-slog
 - **[`logmask`](../logmask/)** — masking of sensitive values: strings,
   URL parameters, and JSON fields addressed by XPath.
 - **[`reqlog`](../reqlog/)** — outgoing HTTP request/response logging with
-  duration, status and masking, built on `logmask` and the context logger.
+  duration, status and masking, built on `logmask` and the context logger:
+  debug records for requests and responses, an error record for a failed
+  request even when debug logging is off.
 
 ## Quick start
 
@@ -98,6 +100,11 @@ req := apiLog.LogRequest(ctx, http.MethodPost, url, params) // params masked
 status, body, err := call(url, params)
 req.LogResponse(status, body, err) // response masked, duration and status attached
 ```
+
+The request and a successful response are logged at DEBUG. With a non-nil `err`
+the response is logged at ERROR, whether or not debug logging is enabled, and
+the record repeats the request (method, URL, masked params) — the code calling
+`LogResponse` does not have to log that error again.
 
 ## Configuration
 

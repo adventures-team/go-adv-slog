@@ -71,15 +71,44 @@ func TestLogResponseError(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := testCtx(&buf, slog.LevelDebug)
 
-	reqLog := testLogger.LogRequest(ctx, http.MethodGet, testAPIURL, nil)
+	params := make(url.Values)
+	params.Set("pin", "1111")
+
+	reqLog := testLogger.LogRequest(ctx, http.MethodGet, testAPIURL, params)
 	buf.Reset()
 
 	reqLog.LogResponse(http.StatusBadGateway, []byte(`{"status":"error"}`), errors.New("upstream failed"))
 
 	out := buf.String()
-	for _, want := range []string{`"level":"ERROR"`, `"error":"upstream failed"`, `"status":502`} {
+	for _, want := range []string{
+		`"level":"ERROR"`,
+		`"error":"upstream failed"`,
+		`"status":502`,
+		// the record of an erroneous response repeats the request
+		`"method":"GET"`,
+		`"url":"` + testAPIURL + `"`,
+		`"pin":["*****"]`,
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%s not found in %s", want, out)
+		}
+	}
+}
+
+func TestLogResponseSuccessOmitsRequest(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := testCtx(&buf, slog.LevelDebug)
+
+	reqLog := testLogger.LogRequest(ctx, http.MethodGet, testAPIURL, nil)
+	buf.Reset()
+
+	reqLog.LogResponse(http.StatusOK, []byte(`{}`), nil)
+
+	// the request has its own record, a successful response does not repeat it
+	out := buf.String()
+	for _, unwanted := range []string{`"method"`, `"url"`, `"params"`} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("%s found in %s", unwanted, out)
 		}
 	}
 }
@@ -103,16 +132,119 @@ func TestLogRequestDebugDisabled(t *testing.T) {
 	ctx := testCtx(&buf, slog.LevelInfo) // debug disabled
 
 	reqLog := testLogger.LogRequest(ctx, http.MethodGet, testAPIURL, nil)
-	if reqLog != nil {
-		t.Error("LogRequest did not return nil with debug logging disabled")
+	if reqLog == nil {
+		t.Fatal("LogRequest returned nil with error logging enabled")
 	}
+
 	if buf.Len() != 0 {
 		t.Errorf("LogRequest logged with debug disabled: %s", buf.String())
 	}
 
-	// nil receiver must be a no-op
+	// a successful response is a debug record as well
 	reqLog.LogResponse(http.StatusOK, []byte(`{}`), nil)
+
 	if buf.Len() != 0 {
-		t.Errorf("nil LogResponse logged: %s", buf.String())
+		t.Errorf("LogResponse logged a successful response with debug disabled: %s", buf.String())
+	}
+}
+
+func TestLogResponseErrorDebugDisabled(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := testCtx(&buf, slog.LevelInfo) // debug disabled
+
+	params := make(url.Values)
+	params.Set("test", "hello world")
+	params.Set("pin", "1111")
+
+	reqLog := testLogger.LogRequest(ctx, http.MethodPost, testAPIURL, params)
+	reqLog.LogResponse(
+		http.StatusBadGateway,
+		[]byte(`{"status":"error", "access_token":"13213sfsad34wrgt4reft34ewrg43r"}`),
+		errors.New("upstream failed"),
+	)
+
+	// the request itself was not logged, so the only record has to tell
+	// which request failed
+	out := buf.String()
+	if n := strings.Count(out, "\n"); n != 1 {
+		t.Fatalf("want 1 record, got %d: %s", n, out)
+	}
+
+	for _, want := range []string{
+		`"level":"ERROR"`,
+		`"msg":"Test API Response"`,
+		`"error":"upstream failed"`,
+		`"method":"POST"`,
+		`"url":"` + testAPIURL + `"`,
+		`"pin":["*****"]`,        // masked
+		`"test":["hello world"]`, // untouched
+		`"status":502`,
+		`"duration":`,
+		`"response":{"status":"error","access_token":"13213s*****"}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%s not found in %s", want, out)
+		}
+	}
+}
+
+// gatedHandler mimics the per-package level gate of advslog.WithConfig:
+// Enabled answers for the lowest level any package logs at, and the records
+// below the level in force are dropped in Handle.
+type gatedHandler struct {
+	slog.Handler
+
+	level slog.Level
+}
+
+func (gatedHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h gatedHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level < h.level {
+		return nil
+	}
+
+	return h.Handler.Handle(ctx, r)
+}
+
+func TestLogResponseErrorRequestDropped(t *testing.T) {
+	var buf bytes.Buffer
+
+	// debug looks enabled to LogRequest, yet the handler drops its record
+	logger := slog.New(gatedHandler{
+		Handler: slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		level:   slog.LevelInfo,
+	})
+	ctx := advslog.NewContext(context.Background(), logger)
+
+	reqLog := testLogger.LogRequest(ctx, http.MethodGet, testAPIURL, nil)
+	if buf.Len() != 0 {
+		t.Fatalf("the request record was not dropped: %s", buf.String())
+	}
+
+	reqLog.LogResponse(http.StatusBadGateway, []byte(`{}`), errors.New("upstream failed"))
+
+	out := buf.String()
+	for _, want := range []string{`"level":"ERROR"`, `"method":"GET"`, `"url":"` + testAPIURL + `"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%s not found in %s", want, out)
+		}
+	}
+}
+
+func TestLogRequestErrorDisabled(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := testCtx(&buf, slog.LevelError+1) // not even errors are logged
+
+	reqLog := testLogger.LogRequest(ctx, http.MethodGet, testAPIURL, nil)
+	if reqLog != nil {
+		t.Error("LogRequest did not return nil with error logging disabled")
+	}
+
+	// nil receiver must be a no-op
+	reqLog.LogResponse(http.StatusBadGateway, []byte(`{}`), errors.New("upstream failed"))
+
+	if buf.Len() != 0 {
+		t.Errorf("logged with error logging disabled: %s", buf.String())
 	}
 }

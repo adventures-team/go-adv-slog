@@ -2,6 +2,11 @@
 // status and masking of sensitive data — through the logger stored in the
 // context (see [advslog.Ctx]).
 //
+// Requests and successful responses are debug records. An erroneous response
+// is an error record: it is written with debug logging disabled as well and
+// repeats the request it answers, so the failure can be traced without the
+// debug records around it.
+//
 // It is a separate package so that its JSON-masking dependencies (via
 // logmask) stay out of programs that do not log outgoing requests.
 package reqlog
@@ -26,14 +31,19 @@ type OutgoingRequestLogger struct {
 	respMasker  logmask.XPathMasker
 }
 
-// OutgoingRequest logs the response matching a previously logged request. Do
-// not retain it after [OutgoingRequest.LogResponse].
+// OutgoingRequest logs the response matching a request passed to
+// [OutgoingRequestLogger.LogRequest]. Do not retain it after
+// [OutgoingRequest.LogResponse].
 type OutgoingRequest struct {
-	ctx        context.Context //nolint:containedctx // request-scoped short-lived object, like a span
-	logger     *slog.Logger
-	started    time.Time
-	apiName    string
-	respMasker logmask.XPathMasker
+	ctx         context.Context //nolint:containedctx // request-scoped short-lived object, like a span
+	logger      *slog.Logger
+	started     time.Time
+	apiName     string
+	method      string
+	url         string
+	params      url.Values
+	paramMasker logmask.ValuesMasker
+	respMasker  logmask.XPathMasker
 }
 
 // NewOutgoingRequestLogger creates the settings object for logging requests
@@ -69,42 +79,64 @@ func (orl *OutgoingRequestLogger) SetNeedTrimSpace(val bool) {
 // [slog.LevelDebug] through the logger from ctx. Parameters listed in
 // sensitiveParams are masked.
 //
-// The returned object logs the corresponding API response. When debug logging
-// is disabled at request time, LogRequest returns nil and the response
-// (including an erroneous one) is not logged either; a nil *OutgoingRequest
-// is safe to use.
+// The returned object logs the corresponding API response. With debug logging
+// disabled the request is not logged, but the object is still returned: an
+// erroneous response is logged at [slog.LevelError] together with the request
+// (see [OutgoingRequest.LogResponse]). The params are kept for that record, so
+// do not modify them before LogResponse.
+//
+// LogRequest returns nil only when error logging is disabled too; a nil
+// *OutgoingRequest is safe to use.
 //
 // TODO support parameters in JSON format
 func (orl OutgoingRequestLogger) LogRequest(ctx context.Context, httpMethod, requestURL string, params url.Values) *OutgoingRequest {
 	logger := advslog.Ctx(ctx)
-	if !logger.Enabled(ctx, slog.LevelDebug) {
+
+	debug := logger.Enabled(ctx, slog.LevelDebug)
+	if !debug && !logger.Enabled(ctx, slog.LevelError) {
 		return nil
 	}
 
 	or := &OutgoingRequest{
-		ctx:        ctx,
-		logger:     logger,
-		started:    time.Now(),
-		apiName:    orl.APIName,
-		respMasker: orl.respMasker,
+		ctx:         ctx,
+		logger:      logger,
+		started:     time.Now(),
+		apiName:     orl.APIName,
+		method:      httpMethod,
+		url:         requestURL,
+		params:      params,
+		paramMasker: orl.paramMasker,
+		respMasker:  orl.respMasker,
 	}
 
-	logger.LogAttrs(ctx, slog.LevelDebug, orl.APIName+" Request",
-		slog.String("method", httpMethod),
-		slog.String("url", requestURL),
-		slog.Any("params", orl.paramMasker.MaskValues(params)),
-	)
+	if debug {
+		logger.LogAttrs(ctx, slog.LevelDebug, orl.APIName+" Request", or.requestAttrs()...)
+	}
 
 	return or
 }
 
+// requestAttrs returns the attrs describing the request, with the sensitive
+// parameters masked.
+func (or *OutgoingRequest) requestAttrs() []slog.Attr {
+	return []slog.Attr{
+		slog.String("method", or.method),
+		slog.String("url", or.url),
+		slog.Any("params", or.paramMasker.MaskValues(or.params)),
+	}
+}
+
 // LogResponse logs the external API response together with the request
-// duration.
+// duration: at [slog.LevelDebug], or at [slog.LevelError] when err is not nil.
+//
+// The record of an erroneous response repeats the request — method, URL and
+// masked params. It is written even if the request itself was not logged
+// (debug logging disabled, or a per-package level dropping debug records, see
+// [advslog.WithConfig]), and has to tell which request failed on its own.
 //
 // The body is expected to be JSON: it is masked and embedded verbatim as the
 // "response" attr. A body that fails to parse is logged as a string under
-// "broken_response". A non-nil err raises the record level to
-// [slog.LevelError].
+// "broken_response".
 func (or *OutgoingRequest) LogResponse(statusCode int, body []byte, err error) {
 	if or == nil {
 		return
@@ -119,10 +151,11 @@ func (or *OutgoingRequest) LogResponse(statusCode int, body []byte, err error) {
 		return
 	}
 
-	attrs := make([]slog.Attr, 0, 4)
+	attrs := make([]slog.Attr, 0, 7)
 
 	if err != nil {
 		attrs = append(attrs, advslog.Err(err))
+		attrs = append(attrs, or.requestAttrs()...)
 	}
 
 	if statusCode != 0 {
