@@ -54,6 +54,15 @@ func applyOptions(opts []Option) options {
 
 // WithAddSource makes the handler record the source position of the log call
 // (see [slog.HandlerOptions]).
+//
+// In JSON output the file is reduced to its base name and the function to the
+// part after the last slash of its import path, so that lines carry neither
+// the build directory nor the module path:
+//
+//	"source":{"function":"attempt.(*Consumer).Start.func2","file":"consumer.go","line":111}
+//
+// A record with a [slog.SourceKey] attr of its own keeps that one instead of
+// the position of the log call.
 func WithAddSource() Option {
 	return func(o *options) { o.addSource = true }
 }
@@ -285,11 +294,21 @@ func buildHandler(w io.Writer, isTerminal bool, o options) (slog.Handler, *atomi
 }
 
 func jsonHandler(w io.Writer, addSource bool, level slog.Leveler) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{
+	opts := &slog.HandlerOptions{
 		AddSource:   addSource,
 		Level:       level,
 		ReplaceAttr: replaceLevelName,
-	})
+	}
+
+	if !addSource {
+		return slog.NewJSONHandler(w, opts)
+	}
+
+	opts.ReplaceAttr = func(groups []string, a slog.Attr) slog.Attr {
+		return trimSource(groups, replaceLevelName(groups, a))
+	}
+
+	return sourceHandler{next: slog.NewJSONHandler(w, opts)}
 }
 
 func consoleHandler(w io.Writer, addSource bool, level slog.Leveler) slog.Handler {
