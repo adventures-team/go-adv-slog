@@ -52,7 +52,8 @@ go get github.com/adventures-team/go-adv-slog
   with a typed reason and a stack trace (printed raw to stderr instead when it
   is a terminal, for local debugging).
 - **[`logmask`](../logmask/)** — masking of sensitive values: strings,
-  URL parameters, and JSON fields addressed by XPath.
+  URL parameters, JSON fields addressed by XPath, and — as a best effort —
+  named fields in free text.
 - **[`reqlog`](../reqlog/)** — outgoing HTTP request/response logging with
   duration, status and masking, built on `logmask` and the context logger:
   debug records for requests and responses, an error record for a failed
@@ -105,6 +106,24 @@ The request and a successful response are logged at DEBUG. With a non-nil `err`
 the response is logged at ERROR, whether or not debug logging is enabled, and
 the record repeats the request (method, URL, masked params) — the code calling
 `LogResponse` does not have to log that error again.
+
+The sensitive parameters are masked wherever they can show up in a record:
+
+- in `params`;
+- in `url`, when the URL is passed together with its query;
+- in the text of the error — `http.Client` puts the request URL into its
+  errors;
+- in a JSON response, by the configured paths;
+- in a response that is not JSON (an HTML error page, XML, a JSON cut short).
+  It is masked as text, by the names of the sensitive parameters and of the
+  fields the paths end with, cut to 2048 bytes (`SetBrokenBodyLimit`) and
+  logged under `broken_response`, with its full size under
+  `broken_response_bytes`.
+
+Masking a text is a best effort: it knows `name=value`, JSON-like and XML-like
+syntax and nothing else. When the response paths do not name the fields to look
+for (`//*`), such a body is not logged at all, only its size. Set the limit to
+zero for a service that must not log such bodies whatever the masking.
 
 ## Configuration
 

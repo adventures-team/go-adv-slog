@@ -1,6 +1,7 @@
 // Package logmask masks sensitive values in logged data: plain strings, URL
-// query parameters ([ValuesMasker]) and JSON documents addressed by XPath
-// ([XPathMasker]).
+// query parameters ([ValuesMasker]), JSON documents addressed by XPath
+// ([XPathMasker]) and, as a best effort, named fields in free text
+// ([RegexpMasker]).
 package logmask
 
 const (

@@ -90,3 +90,40 @@ func TestXPathMasker(t *testing.T) {
 		}
 	}
 }
+
+func TestXPathMaskerFieldNames(t *testing.T) {
+	tests := []struct {
+		name     string
+		paths    []string
+		expected []string
+		ok       bool
+	}{
+		{"plain names", []string{"access_token", "pin"}, []string{"access_token", "pin"}, true},
+		{"any nesting level", []string{"//access_token"}, []string{"access_token"}, true},
+		{"children of the root", []string{"/*/key_name"}, []string{"key_name"}, true},
+		{"full path", []string{"/user/pin"}, []string{"pin"}, true},
+		{"predicate", []string{"//user[@type='x']/token"}, []string{"token"}, true},
+		{"predicate with a slash", []string{"//user[@path='a/b']/token"}, []string{"token"}, true},
+		{"no paths", []string{}, []string{}, true},
+		{"wildcard", []string{"access_token", "//*"}, nil, false},
+		{"attribute step", []string{"//user/@id"}, nil, false},
+		{"function", []string{"//token/text()"}, nil, false},
+		{"parent step", []string{"//token/.."}, nil, false},
+		{"empty path", []string{""}, nil, false},
+	}
+
+	for _, tt := range tests {
+		got, ok := NewXPathMasker(tt.paths).FieldNames()
+		if ok != tt.ok || len(got) != len(tt.expected) {
+			t.Errorf("%s: got: %v %v, expected: %v %v", tt.name, got, ok, tt.expected, tt.ok)
+
+			continue
+		}
+
+		for i := range got {
+			if got[i] != tt.expected[i] {
+				t.Errorf("%s: got: %v, expected: %v", tt.name, got, tt.expected)
+			}
+		}
+	}
+}

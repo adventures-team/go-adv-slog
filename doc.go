@@ -53,8 +53,8 @@
 //
 // # Subpackages
 //
-// The masking of sensitive data (URL parameters, JSON by XPath) lives in the
-// logmask subpackage, and the outgoing HTTP request/response logger built on
-// top of it lives in reqlog. They are separate packages so that their JSON
+// The masking of sensitive data (URL parameters, JSON by XPath, named fields
+// in free text) lives in the logmask subpackage, and the outgoing HTTP
+// request/response logger built on top of it lives in reqlog. They are separate packages so that their JSON
 // processing dependencies stay out of programs that do not need them.
 package advslog

@@ -2,7 +2,9 @@ package logmask
 
 import (
 	"bytes"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/antchfx/jsonquery"
 	"github.com/tidwall/pretty"
@@ -22,17 +24,10 @@ import (
 //   - /*/key_name - masks key_name in all children of the root element
 //   - //key_name  - masks key_name at any nesting level
 //
-// TODO An external system may also send broken JSON with sensitive data
-// (there have been cases of XML arriving with the same fields). The only way
-// to handle that is regexp processing. It is not 100% reliable and the
-// situation is very rare, so it is not supported for now; possibly an XPath →
-// regexp converter and a JSONMasker interface will appear, with
-// implementations like:
-//   - XPathMasker   - partial-parsing JSON libraries (jsonquery, gjson, sjson)
-//   - MarshalMasker - unmarshal into map[string]interface{}, walk recursively
-//     with type switch/reflect, marshal back
-//   - RegexpMasker  - simple, unreliable, but necessary for (partial)
-//     protection against broken JSON
+// An external system may also send broken JSON with sensitive data (there have
+// been cases of XML arriving with the same fields). Such a body cannot be
+// addressed by paths; [RegexpMasker] gives it partial protection, built from
+// the names the paths end with, see [XPathMasker.FieldNames].
 type XPathMasker struct {
 	// NeedTrimSpace enables additional whitespace removal from the JSON (for
 	// servers responding with pretty-printed JSON). Off by default: the
@@ -48,6 +43,39 @@ func NewXPathMasker(sensitives []string) XPathMasker {
 	return XPathMasker{
 		sensitives: sensitives,
 	}
+}
+
+var (
+	xpathPredicate = regexp.MustCompile(`\[[^\]]*\]`)
+	xpathFieldName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+)
+
+// FieldNames returns the names of the fields the masker's paths end with:
+// what to look for in a text that is not JSON (see [RegexpMasker]).
+//
+//	access_token            -> access_token
+//	//access_token          -> access_token
+//	/*/key_name             -> key_name
+//	//user[@type='x']/token -> token
+//
+// ok is false when some path does not end with a plain name — "//*", an
+// attribute step, a function. The masker then addresses fields the text
+// cannot be searched for, and such a text is better not logged at all.
+func (m XPathMasker) FieldNames() (names []string, ok bool) {
+	names = make([]string, 0, len(m.sensitives))
+
+	for _, path := range m.sensitives {
+		step := xpathPredicate.ReplaceAllString(path, "")
+		step = step[strings.LastIndexByte(step, '/')+1:]
+
+		if !xpathFieldName.MatchString(step) {
+			return nil, false
+		}
+
+		names = append(names, step)
+	}
+
+	return names, true
 }
 
 // JSON with newlines is valid, but log records must stay single-line, so the
